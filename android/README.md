@@ -41,7 +41,7 @@ Requires a JDK with Java 8 cross-compilation support, Python 3, Android SDK plat
 python3 build.py --sdk /path/to/android-sdk
 ```
 
-The signed APK is written to `build/Lights-1.0.0.apk`. A personal signing key is generated once under `.signing/`, mode 0700, with private files mode 0600. Keep that directory privately backed up: future updates must use the same key. It is excluded from Git and source archives. Do not commit it.
+The signed APK is written to `build/Lights-1.0.1.apk`. A personal signing key is generated once under `.signing/`, mode 0700, with private files mode 0600. Keep that directory privately backed up: future updates must use the same key. It is excluded from Git and source archives. Do not commit it.
 
 `assets/initial-*.json` are optional personal presets, also excluded from Git. The delivered APK includes the owner's existing non-secret settings/routines/IR buttons. A clean checkout works without those files and obtains settings during pairing. API keys and pairing credentials are never embedded in the APK.
 
@@ -52,3 +52,9 @@ Protocol tests are in `tests/BroadlinkTest.java`; they simulate a hub and compar
 ### 1.0.0 — 2026-11-27
 
 Initial native Android app preserving the desktop control categories, with two-way routine sync and cross-device state refresh. Desktop integration is version 0.2.0.
+
+### 1.0.1 — 2026-11-27
+
+- Preserve scroll position when applying controls, refreshing devices, and returning to a screen.
+- Replace hexadecimal entry with a visual color picker, live preview, hue/saturation/brightness controls, and preset swatches. Use the same picker for light controls and routine actions.
+- Keep the same signing key so this APK updates the existing app and retains pairing, routines, and settings.

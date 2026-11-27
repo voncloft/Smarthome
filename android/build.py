@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a signed, dependency-free APK with official Android SDK tools."""
 import argparse,os,secrets,shutil,subprocess,zipfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 p=argparse.ArgumentParser();p.add_argument('--sdk',default=os.environ.get('ANDROID_SDK_ROOT'));p.add_argument('--out');a=p.parse_args()
 if not a.sdk:p.error('--sdk or ANDROID_SDK_ROOT is required')
@@ -25,6 +26,7 @@ if not key.exists():
  password.write_text(secrets.token_urlsafe(32));password.chmod(0o600)
  run(['keytool','-genkeypair','-keystore',key,'-storepass:file',password,'-keypass:file',password,'-alias','lights','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=Voncloft Lights, O=Personal apps','-storetype','PKCS12'])
  key.chmod(0o600)
-out=Path(a.out).resolve() if a.out else build/'Lights-1.0.0.apk';out.parent.mkdir(parents=True,exist_ok=True)
+version=ET.parse(root/'AndroidManifest.xml').getroot().attrib['{http://schemas.android.com/apk/res/android}versionName']
+out=Path(a.out).resolve() if a.out else build/f'Lights-{version}.apk';out.parent.mkdir(parents=True,exist_ok=True)
 run([tools/'apksigner','sign','--v4-signing-enabled','false','--ks',key,'--ks-key-alias','lights','--ks-pass','file:'+str(password),'--out',out,build/'aligned.apk'])
 run([tools/'apksigner','verify','--verbose',out]);print('APK:',out)

@@ -1,12 +1,13 @@
 package com.voncloft.lights;
 import android.app.*;
 import android.content.*;
+import android.graphics.Color;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
-import org.json.*;
 import java.util.*;
 import java.util.concurrent.*;
+import org.json.*;
 public class SmokeTest extends Instrumentation {
   int assertions = 0;
   Engine e;
@@ -60,6 +61,113 @@ public class SmokeTest extends Instrumentation {
         if (contains(((ViewGroup) v).getChildAt(i), t))
           return true;
     return false;
+  }
+  <T extends View> T find(View v, Class<T> type) {
+    if (type.isInstance(v))
+      return type.cast(v);
+    if (v instanceof ViewGroup)
+      for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+        T found = find(((ViewGroup) v).getChildAt(i), type);
+        if (found != null)
+          return found;
+      }
+    return null;
+  }
+  void settle() throws Exception {
+    waitForIdleSync();
+    Thread.sleep(180);
+    waitForIdleSync();
+  }
+  void screenshot(String name) throws Exception {
+    try (java.io.FileOutputStream pic = new java.io.FileOutputStream(
+             new java.io.File(getTargetContext().getExternalFilesDir(null), name))) {
+      getUiAutomation().takeScreenshot().compress(
+          android.graphics.Bitmap.CompressFormat.PNG, 100, pic);
+    }
+  }
+  void checkScrollAndPicker() throws Exception {
+    settle();
+    runOnMainSync(() -> a.scroll.scrollTo(0, a.dp(650)));
+    settle();
+    int position = a.scroll.getScrollY();
+    check(position > a.dp(300), "test begins well below the top of the lights screen");
+    runOnMainSync(() -> {
+      a.render();
+      a.render();
+    });
+    settle();
+    check(Math.abs(a.scroll.getScrollY() - position) <= 2,
+        "consecutive screen refreshes preserve scroll position");
+    runOnMainSync(() -> {
+      a.tab = "Settings";
+      a.render();
+    });
+    settle();
+    check(a.scroll.getScrollY() == 0, "new screen starts at its own top");
+    runOnMainSync(() -> {
+      a.tab = "Lights";
+      a.render();
+    });
+    settle();
+    check(Math.abs(a.scroll.getScrollY() - position) <= 2,
+        "returning to lights restores its scroll position");
+    AlertDialog[] dialog = new AlertDialog[1];
+    String[] selected = {null};
+    runOnMainSync(() -> dialog[0] = a.pickColor("#123456", color -> {
+      selected[0] = color;
+      e.control("Bathroom", "colorRgb", Engine.color(color), "TEST", false);
+    }));
+    settle();
+    ColorPickerView picker = find(dialog[0].getWindow().getDecorView(), ColorPickerView.class);
+    check(picker != null && find(picker, EditText.class) == null,
+        "visual color picker contains no hex-entry field");
+    check((picker.selectedColor() & 0xffffff) == 0x123456, "picker retains the initial color");
+    runOnMainSync(() -> {
+      picker.setColor(Color.RED);
+      picker.sliders[0].setProgress(2400);
+    });
+    check(picker.selectedColor() == Color.BLUE, "hue slider selects blue visually");
+    runOnMainSync(() -> {
+      android.graphics.RectF area = picker.plane.area();
+      float x = area.left + area.width() * .75f, y = area.top + area.height() * .25f;
+      long now = SystemClock.uptimeMillis();
+      MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0);
+      MotionEvent up = MotionEvent.obtain(now, now + 20, MotionEvent.ACTION_UP, x, y, 0);
+      picker.plane.dispatchTouchEvent(down);
+      picker.plane.dispatchTouchEvent(up);
+      down.recycle();
+      up.recycle();
+    });
+    int expected = Color.HSVToColor(new float[] {240, .75f, .75f}) & 0xffffff;
+    check((picker.selectedColor() & 0xffffff) == expected && selected[0] == null,
+        "dragging selects a shade without applying it early");
+    settle();
+    screenshot("color-picker-preview.png");
+    runOnMainSync(() -> dialog[0].getButton(AlertDialog.BUTTON_POSITIVE).performClick());
+    until(() -> cloud.get("Bathroom").optInt("colorRgb") == expected, "picked color command");
+    check(Engine.color(selected[0]) == expected, "Apply sends the selected RGB color");
+    e.refresh(true);
+    until(() -> !e.refreshing, "refresh after color action");
+    settle();
+    check(Math.abs(a.scroll.getScrollY() - position) <= 2,
+        "applying a color and refreshing devices keeps the current scroll position");
+    runOnMainSync(() -> dialog[0] = a.pickColor("#ffffff", color -> selected[0] = "cancelled"));
+    settle();
+    runOnMainSync(() -> {
+      find(dialog[0].getWindow().getDecorView(), ColorPickerView.class).setColor(Color.RED);
+      dialog[0].getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+    });
+    check(!"cancelled".equals(selected[0]), "Cancel does not apply a new color");
+    runOnMainSync(() -> {
+      MainActivity.ActionEditor editor =
+          a.actionEditor(a.column(), Store.obj("color", "#ff0000"), new ArrayList<>());
+      check(editor.color.getText().toString().equals("Choose color")
+              && editor.color.getCompoundDrawablesRelative()[0] != null,
+          "routine color control uses a labeled swatch rather than a hex value");
+    });
+    // Existing command assertions below expect a fresh simulated cloud.
+    sent.clear();
+    cloud.get("Bathroom").put("colorRgb", 0xffffff);
   }
   @Override
   public void onCreate(Bundle b) {
@@ -118,6 +226,7 @@ public class SmokeTest extends Instrumentation {
       check(contains(a.content, "Brightness") && contains(a.content, "White temperature")
               && contains(a.content, "Choose color"),
           "light controls present");
+      checkScrollAndPicker();
       e.command(ds.getJSONObject(0), "powerSwitch", 1, "TEST", false);
       until(() -> sent.size() >= 1 && e.network.getActiveCount() == 0, "power control");
       check(cloud.get("Bathroom").optInt("powerSwitch") == 1, "room power applied");
@@ -237,8 +346,8 @@ public class SmokeTest extends Instrumentation {
       result.putString("stream",
           "PASS: " + assertions
               + (" assertions; native screens, routine editor, Govee controls, pinned TLS pairing, "
-                 + "two-way routines, status notification, schedule ownership, bad-certificate "
-                 + "rejection and foreground service.\n"));
+                  + "two-way routines, status notification, schedule ownership, bad-certificate "
+                  + "rejection and foreground service.\n"));
       finish(Activity.RESULT_OK, result);
     } catch (Throwable ex) {
       result.putString("stream",

@@ -23,6 +23,9 @@ public class MainActivity extends Activity implements Engine.Listener {
   Engine e;
   LinearLayout root, content;
   ScrollView scroll;
+  Bundle scrollPositions = new Bundle();
+  String renderedPage = "";
+  ViewTreeObserver.OnPreDrawListener scrollRestore;
   TextView subtitle, status;
   String tab = "Lights", group = "__all__", hubId = "", remoteId = "";
   ArrayList<Runnable> stateViews = new ArrayList<>();
@@ -53,6 +56,9 @@ public class MainActivity extends Activity implements Engine.Listener {
       group = saved.getString("group", "__all__");
       hubId = saved.getString("hub", "");
       remoteId = saved.getString("remote", "");
+      Bundle positions = saved.getBundle("scrollPositions");
+      if (positions != null)
+        scrollPositions = positions;
     }
     build();
   }
@@ -63,6 +69,8 @@ public class MainActivity extends Activity implements Engine.Listener {
     b.putString("group", group);
     b.putString("hub", hubId);
     b.putString("remote", remoteId);
+    rememberScroll();
+    b.putBundle("scrollPositions", scrollPositions);
   }
   @Override
   public void onResume() {
@@ -251,6 +259,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     scroll = new ScrollView(this);
     scroll.setFillViewport(true);
     content = column();
+    content.setFocusableInTouchMode(true);
     content.setPadding(0, dp(8), 0, dp(20));
     scroll.addView(content);
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -260,7 +269,11 @@ public class MainActivity extends Activity implements Engine.Listener {
   void render() {
     if (e == null)
       return;
+    rememberScroll();
+    if (scrollRestore != null)
+      scroll.getViewTreeObserver().removeOnPreDrawListener(scrollRestore);
     content.removeAllViews();
+    content.requestFocus();
     stateViews.clear();
     subtitle.setText(e.sync.status);
     switch (tab) {
@@ -282,7 +295,25 @@ public class MainActivity extends Activity implements Engine.Listener {
       default:
         lights();
     }
-    scroll.scrollTo(0, 0);
+    renderedPage = tab
+        + (tab.equals("Lights")          ? ":" + group
+                : tab.equals("Infrared") ? ":" + hubId + ":" + remoteId
+                                         : "");
+    final int position = scrollPositions.getInt(renderedPage, 0);
+    // Restore after layout, when ScrollView knows the new content height.
+    scrollRestore = () -> {
+      scroll.getViewTreeObserver().removeOnPreDrawListener(scrollRestore);
+      scrollRestore = null;
+      scroll.scrollTo(0, position);
+      scrollPositions.putInt(renderedPage, scroll.getScrollY());
+      return true;
+    };
+    scroll.getViewTreeObserver().addOnPreDrawListener(scrollRestore);
+  }
+  void rememberScroll() {
+    // Consecutive updates before layout must retain the pending position.
+    if (scroll != null && !renderedPage.isEmpty() && scrollRestore == null)
+      scrollPositions.putInt(renderedPage, scroll.getScrollY());
   }
   @Override
   public void changed(String kind) {
@@ -331,7 +362,8 @@ public class MainActivity extends Activity implements Engine.Listener {
       LinearLayout c = card("Connect your lights");
       text(c,
           "Pair with your desktop in Settings to copy the account securely, or enter your Govee "
-          + "API key. New bulbs paired to that Govee account appear automatically in both apps.",
+              + "API key. New bulbs paired to that Govee account appear automatically in both "
+              + "apps.",
           15, MUTED);
       button(c, "Open Settings", () -> {
         tab = "Settings";
@@ -353,7 +385,7 @@ public class MainActivity extends Activity implements Engine.Listener {
         v -> act(() -> e.groupFlag("audioReactive", selected, v)));
     text(flags,
         "Presence and audio run when enabled in Presence & audio. The All lights switch also "
-        + "applies to every room.",
+            + "applies to every room.",
         12, MUTED);
     List<JSONObject> ds = e.targets(selected);
     ds.sort(Comparator.comparing(d -> d.optString("deviceName"), String.CASE_INSENSITIVE_ORDER));
@@ -412,58 +444,41 @@ public class MainActivity extends Activity implements Engine.Listener {
             e.control(target, "colorTemperatureK", v, "MANUAL", false);
           });
     if (device == null || Govee.supports(device, "colorRgb"))
-      button(c, "Choose color",
-          ()
-              -> pickColor(device == null
-                      ? initial.optString("color", "#ffffff")
-                      : String.format(Locale.ROOT, "#%06x", initial.optInt("colorRgb", 0xffffff)),
-                  v -> {
-                    if (device == null)
-                      e.setProfile(target, "color", v);
-                    e.control(target, "colorRgb", Engine.color(v), "MANUAL", false);
-                  }));
+      button(c, "Choose color", () -> {
+        JSONObject current = device == null ? e.profile(target) : e.state(device);
+        String color = device == null
+            ? current.optString("color", "#ffffff")
+            : String.format(Locale.ROOT, "#%06x", current.optInt("colorRgb", 0xffffff));
+        pickColor(color, v -> {
+          if (device == null)
+            e.setProfile(target, "color", v);
+          e.control(target, "colorRgb", Engine.color(v), "MANUAL", false);
+        });
+      });
   }
-  void pickColor(String initial, TextAction done) {
-    LinearLayout l = column();
-    l.setPadding(dp(20), dp(8), dp(20), dp(12));
-    EditText hex = input(l, "Color · #RRGGBB", initial, false);
-    TextView preview = text(l, "Color preview", 16, TEXT);
-    int rgb = Engine.color(initial);
-    preview.setBackground(bg(0xff000000 | rgb, 8));
-    int[] values = {(rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255};
-    String[] names = {"Red", "Green", "Blue"};
-    for (int i = 0; i < 3; i++) {
-      final int j = i;
-      slider(l, names[i], 0, 255, values[i], "", v -> {
-        values[j] = v;
-        String s = String.format(Locale.ROOT, "#%02x%02x%02x", values[0], values[1], values[2]);
-        hex.setText(s);
-        preview.setBackground(bg(0xff000000 | Engine.color(s), 8));
-      });
-    }
-    LinearLayout palette = row();
-    l.addView(palette);
-    for (String s : new String[] {"#ffffff", "#ff0000", "#00ff00", "#0000ff", "#ff9900"}) {
-      Button b = button(palette, "●", () -> {
-        hex.setText(s);
-        preview.setBackground(bg(0xff000000 | Engine.color(s), 8));
-      });
-      b.setTextColor(0xff000000 | Engine.color(s));
-    }
+  AlertDialog pickColor(String initial, TextAction done) {
+    ColorPickerView picker = new ColorPickerView(this, Engine.color(initial));
+    ScrollView viewport = new ScrollView(this);
+    viewport.addView(picker);
     AlertDialog d = new AlertDialog.Builder(this)
                         .setTitle("Choose color")
-                        .setView(l)
+                        .setView(viewport)
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Apply", null)
                         .create();
     d.setOnShowListener(v -> d.getButton(-1).setOnClickListener(w -> act(() -> {
-      String s = hex.getText().toString().trim();
-      if (!s.matches("#[0-9a-fA-F]{6}"))
-        throw new IOException("Use a six-digit color such as #FF6600.");
-      done.run(s.toLowerCase(Locale.ROOT));
+      done.run(String.format(Locale.ROOT, "#%06x", picker.selectedColor() & 0xffffff));
       d.dismiss();
     })));
     d.show();
+    return d;
+  }
+  void colorSwatch(Button button, String color) {
+    GradientDrawable swatch = bg(0xff000000 | Engine.color(color), 5);
+    swatch.setStroke(dp(1), MUTED);
+    swatch.setBounds(0, 0, dp(28), dp(24));
+    button.setCompoundDrawablesRelative(swatch, null, null, null);
+    button.setCompoundDrawablePadding(dp(10));
   }
   JSONObject selectedHub() {
     for (JSONObject h : Store.objects(Store.array(e.store.infrared(), "hubs")))
@@ -481,7 +496,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     LinearLayout intro = card("Infrared remotes");
     text(intro,
         "Control your BroadLink Mini directly by IP on home Wi-Fi or WireGuard. Power is a toggle; "
-        + "infrared cannot confirm appliance state.",
+            + "infrared cannot confirm appliance state.",
         14, MUTED);
     LinearLayout actions = row();
     intro.addView(actions);
@@ -504,12 +519,12 @@ public class MainActivity extends Activity implements Engine.Listener {
         ()
             -> e.log("IR",
                 "Native BroadLink RM Mini/RM4/Pro infrared support is ready. No Python is needed "
-                + "on Android."));
+                    + "on Android."));
     List<JSONObject> hubs = Store.objects(Store.array(e.store.infrared(), "hubs"));
     if (hubs.isEmpty()) {
       text(intro,
           "Discover on home Wi-Fi, or add the Mini by IP. Broadcast discovery does not cross "
-          + "WireGuard.",
+              + "WireGuard.",
           14, MUTED);
       return;
     }
@@ -622,7 +637,7 @@ public class MainActivity extends Activity implements Engine.Listener {
         }));
     text(remote,
         "Learning: point the original remote at the Mini and press the selected button once. If "
-        + "locked, disable “Lock device” in the BroadLink app.",
+            + "locked, disable “Lock device” in the BroadLink app.",
         13, MUTED);
     if (!e.logs().isEmpty())
       text(remote, e.logs().get(0), 12, ACCENT);
@@ -756,7 +771,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     if (a.optBoolean("useBrightness"))
       p.add(a.optInt("brightness", 100) + "%");
     if (a.optBoolean("useColor"))
-      p.add(a.optString("color"));
+      p.add("custom color");
     else if (a.optBoolean("useTemp"))
       p.add(a.optInt("temperature", 4000) + " K");
     return String.join(" · ", p);
@@ -803,10 +818,11 @@ public class MainActivity extends Activity implements Engine.Listener {
     r.useColor =
         check(r.box, "Set color (takes precedence over white)", a.optBoolean("useColor"), null);
     r.selectedColor = a.optString("color", "#ffffff");
-    r.color = button(r.box, r.selectedColor, () -> pickColor(r.selectedColor, s -> {
+    r.color = button(r.box, "Choose color", () -> pickColor(r.selectedColor, s -> {
       r.selectedColor = s;
-      r.color.setText(s);
+      colorSwatch(r.color, s);
     }));
+    colorSwatch(r.color, r.selectedColor);
     button(r.box, "Remove action", () -> {
       parent.removeView(r.box);
       rows.remove(r);
@@ -922,7 +938,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     text(run, e.automating ? "Running on this phone" : "Stopped on this phone", 16, ACCENT);
     text(run,
         "Keeps routines, presence checks and sync active with an ongoing notification. Allow "
-        + "unrestricted battery use if your phone stops background tasks.",
+            + "unrestricted battery use if your phone stops background tasks.",
         14, MUTED);
     button(run, e.automating ? "Stop automation" : "Start automation", () -> {
       if (e.automating) {
@@ -945,7 +961,7 @@ public class MainActivity extends Activity implements Engine.Listener {
       LinearLayout owner = card("Run shared schedules on");
       text(owner,
           "One app executes scheduled routines to avoid duplicate commands. Both apps can edit and "
-          + "run routines manually.",
+              + "run routines manually.",
           14, MUTED);
       List<String> opts = Arrays.asList("Desktop (recommended)", "This phone");
       spinner(owner, opts, e.sync.phoneOwnsSchedules() ? 1 : 0,
@@ -960,13 +976,13 @@ public class MainActivity extends Activity implements Engine.Listener {
         16, ACCENT);
     text(presence,
         "Room and All lights presence switches are under Lights. With WireGuard, a reachable phone "
-        + "means connected to the tunnel; it does not necessarily mean physically at home.",
+            + "means connected to the tunnel; it does not necessarily mean physically at home.",
         13, MUTED);
     LinearLayout audio = card("Audio-reactive lighting");
     text(audio, e.audioStatus, 16, ACCENT);
     text(audio,
         "Keeps each room's color and temperature, and varies brightness with audio. Enable "
-        + "Audio-reactive brightness for the rooms you want under Lights.",
+            + "Audio-reactive brightness for the rooms you want under Lights.",
         14, MUTED);
     button(audio, "Use microphone", () -> requestAudio("microphone"));
     if (Build.VERSION.SDK_INT >= 29)
@@ -977,8 +993,8 @@ public class MainActivity extends Activity implements Engine.Listener {
     });
     text(audio,
         "Playback capture requires Android's consent and works only with apps that permit audio "
-        + "capture. Microphone mode is available for room audio. Desktop PulseAudio capture "
-        + "remains available in the desktop app.",
+            + "capture. Microphone mode is available for room audio. Desktop PulseAudio capture "
+            + "remains available in the desktop app.",
         13, MUTED);
   }
   void notificationPermission() {
@@ -1019,8 +1035,9 @@ public class MainActivity extends Activity implements Engine.Listener {
     text(sync, e.sync.status, 15, ACCENT);
     text(sync,
         "Pair once with Lights → Phone sync on your desktop. The same connection works on your "
-        + "home LAN and through WireGuard. Routines sync in both directions; bulb changes trigger "
-        + "a refresh in the other app.",
+            + "home LAN and through WireGuard. Routines sync in both directions; bulb changes "
+            + "trigger "
+            + "a refresh in the other app.",
         14, MUTED);
     button(sync, "Pair with desktop",
         ()
@@ -1051,7 +1068,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     button(account, "Refresh devices and status", () -> e.refresh(true));
     text(account,
         "New bulbs are paired using Govee first. Both Lights apps automatically refresh the "
-        + "account's device list.",
+            + "account's device list.",
         13, MUTED);
     JSONObject c = e.store.settings();
     LinearLayout cfg = card("Presence and audio settings");
@@ -1089,7 +1106,7 @@ public class MainActivity extends Activity implements Engine.Listener {
     LinearLayout files = card("Import / export");
     text(files,
         "Import desktop Lights.json, routines.json, infrared.json, or a phone backup. Exports "
-        + "exclude API keys and pairing credentials.",
+            + "exclude API keys and pairing credentials.",
         13, MUTED);
     button(files, "Import settings file", () -> {
       Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -1108,7 +1125,7 @@ public class MainActivity extends Activity implements Engine.Listener {
                                  .putExtra(Intent.EXTRA_TITLE, "Lights-backup.json"),
           84);
     });
-    text(content, "Lights for Android 1.0.0 · Native Govee + BroadLink controls", 12, MUTED);
+    text(content, "Lights for Android 1.0.1 · Native Govee + BroadLink controls", 12, MUTED);
   }
   void keyDialog() {
     LinearLayout l = column();
