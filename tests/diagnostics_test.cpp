@@ -6,10 +6,26 @@
 #include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTextEdit>
+#include <QJsonDocument>
 
 class DiagnosticsTest : public QObject {
     Q_OBJECT
 private slots:
+    void routineEditsMergeWithConcurrentPhoneChanges() {
+        MainWindow window;
+        for (auto *timer : window.findChildren<QTimer *>()) timer->stop();
+        const QJsonObject action{{"group","Bathroom"},{"usePower",true},{"power",1}};
+        const QJsonObject original{{"id","one"},{"name","Evening"},{"time","20:30"},{"enabled",true},{"phoneCondition",0},{"days",QJsonArray{1,2,3,4,5,6,7}},{"settings",QJsonArray{action}}};
+        window.routinesBaseline=QJsonObject{{"version",1},{"routines",QJsonArray{original}}};
+        Routine local; local.id="one";local.name="Desktop edit";local.time=QTime(20,30);local.days={1,2,3,4,5,6,7};
+        RoutineDeviceSetting setting;setting.group="Bathroom";setting.usePower=true;setting.power=1;local.settings.append(setting);window.routines={local};
+        auto remote=original;remote["name"]="Phone edit";auto added=original;added["id"]="two";added["name"]="New phone routine";
+        QFile file(qEnvironmentVariable("HOME")+"/.config/govee/routines.json");QVERIFY(file.open(QIODevice::WriteOnly));file.write(QJsonDocument(QJsonObject{{"version",1},{"routines",QJsonArray{remote,added}}}).toJson());file.close();
+        window.saveRoutines();
+        QCOMPARE(window.routines.size(),3);
+        QStringList names;QSet<QString> ids;for(const auto &r:window.routines){names<<r.name;ids.insert(r.id);}
+        QVERIFY(names.contains("Phone edit"));QVERIFY(names.contains("New phone routine"));QVERIFY(names.contains("Desktop edit (desktop conflict copy)"));QCOMPARE(ids.size(),3);
+    }
     void originalListCombinesBothSourcesAndSurvivesRefresh() {
         MainWindow window;
         for (auto *timer : window.findChildren<QTimer *>()) timer->stop();

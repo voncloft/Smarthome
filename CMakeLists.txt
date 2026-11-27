@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Lights VERSION 0.1.3 LANGUAGES CXX)
+project(Lights VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTOMOC ON)
@@ -18,6 +18,9 @@ set(PROJECT_SOURCES
     resources.qrc
     infraredpanel.cpp
     infraredpanel.h
+    phonesync.cpp
+    phonesync.h
+    phone_sync.qrc
     broadlink.qrc
 )
 
@@ -62,10 +65,11 @@ if(BUILD_TESTING)
     target_link_libraries(infraredpanel_test PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Test)
     add_test(NAME infrared_panel COMMAND infraredpanel_test)
     set_tests_properties(infrared_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
-    add_executable(diagnostics_test tests/diagnostics_test.cpp mainwindow.cpp mainwindow.h mainwindow.ui infraredpanel.cpp infraredpanel.h broadlink.qrc resources.qrc)
+    add_executable(diagnostics_test tests/diagnostics_test.cpp phonesync.cpp phonesync.h phone_sync.qrc mainwindow.cpp mainwindow.h mainwindow.ui infraredpanel.cpp infraredpanel.h broadlink.qrc resources.qrc)
     target_include_directories(diagnostics_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(diagnostics_test PRIVATE Qt${QT_VERSION_MAJOR}::Widgets Qt${QT_VERSION_MAJOR}::Network Qt${QT_VERSION_MAJOR}::Multimedia Qt${QT_VERSION_MAJOR}::Test)
     add_test(NAME unified_diagnostics COMMAND diagnostics_test)
-    set_tests_properties(unified_diagnostics PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(unified_diagnostics PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LIGHTS_DISABLE_SYNC=1")
+    add_test(NAME phone_sync COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p test_phone_sync.py)
     add_test(NAME broadlink_bridge COMMAND ${Python3_EXECUTABLE} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests -p test_broadlink_bridge.py)
 endif()

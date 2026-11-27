@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 #include "infraredpanel.h"
+#include "phonesync.h"
 #include <QApplication>
 #include <QToolBar>
 #include <QNetworkAccessManager>
@@ -43,6 +44,7 @@
 #include <QAudioFormat>
 #include <QAudioSource>
 #include <algorithm>
+#include <memory>
 #include <cmath>
 #include <cstring>
 
@@ -272,7 +274,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(audioReactiveTimer, &QTimer::timeout, this, &MainWindow::processAudioReactiveTick);
 
     presenceTimer->start(8000);     // unchanged
-    routineTimer->start(60000);     // unchanged
+    routineTimer->start(1000);
 
     if (!loadApiKey()) promptForApiKey();
     loadPresenceSettings();
@@ -286,6 +288,18 @@ MainWindow::MainWindow(QWidget *parent)
         audioReactiveTimer->setInterval(audioReactiveIntervalMs);
     ensureAudioReactiveRunning();
     loadRoutines();
+    phoneSync = new PhoneSync(resolveConfigDirForWrite(), this);
+    connect(phoneSync, &PhoneSync::diagnostic, this, [this](const QString &message) { addRoutineVerifyRecent("[SYNC]", message); });
+    connect(phoneSync, &PhoneSync::refreshRequested, this, &MainWindow::pollCloudStates);
+    connect(phoneSync, &PhoneSync::routinesChanged, this, [this] { loadRoutines(); refreshRoutineList(); });
+    auto *phoneAction = menuBar()->addAction("Phone sync");
+    connect(phoneAction, &QAction::triggered, this, [this] { phoneSync->showPairing(this); });
+    auto *statePoll = new QTimer(this);
+    connect(statePoll, &QTimer::timeout, this, &MainWindow::pollCloudStates);
+    statePoll->start(30000);
+    auto *devicePoll = new QTimer(this);
+    connect(devicePoll, &QTimer::timeout, this, [this] { if (!QApplication::activeModalWidget()) loadDevices(); });
+    devicePoll->start(120000);
     buildUI(); // Show baseline tabs immediately, then populate device data asynchronously.
     loadDevices();
 }
@@ -949,11 +963,17 @@ void MainWindow::loadRoutines()
     if (!doc.isObject())
         return;
 
-    const QJsonArray routineArray = doc.object().value("routines").toArray();
+    routinesBaseline = doc.object();
+    QJsonArray routineArray = routinesBaseline.value("routines").toArray();
+    bool needsIds = false;
+    for (int i=0; i<routineArray.size(); ++i) { auto row=routineArray[i].toObject(); if(row.value("id").toString().isEmpty()) { row["id"]=QUuid::createUuid().toString(QUuid::WithoutBraces); routineArray[i]=row; needsIds=true; } }
+    routinesBaseline["routines"]=routineArray;
+    if(needsIds) { QSaveFile ids(resolveConfigDirForWrite()+"/routines.json"); if(ids.open(QIODevice::WriteOnly)) { ids.setPermissions(QFile::ReadOwner|QFile::WriteOwner); ids.write(QJsonDocument(routinesBaseline).toJson()); ids.commit(); } }
     for (const QJsonValue &rv : routineArray) {
         const QJsonObject ro = rv.toObject();
 
         Routine r;
+        r.id = ro.value("id").toString();
         r.name = ro.value("name").toString("Schedule");
         r.time = QTime::fromString(ro.value("time").toString(), "HH:mm");
         r.enabled = ro.value("enabled").toBool(true);
@@ -1001,7 +1021,7 @@ void MainWindow::loadRoutines()
     }
 }
 
-void MainWindow::saveRoutines() const
+void MainWindow::saveRoutines()
 {
     const QString configDir = resolveConfigDirForWrite();
     QDir().mkpath(configDir);
@@ -1009,6 +1029,7 @@ void MainWindow::saveRoutines() const
     QJsonArray routineArray;
     for (const Routine &r : routines) {
         QJsonObject ro;
+        ro["id"] = r.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : r.id;
         ro["name"] = r.name;
         ro["time"] = r.time.toString("HH:mm");
         ro["enabled"] = r.enabled;
@@ -1040,6 +1061,12 @@ void MainWindow::saveRoutines() const
     root["version"] = 1;
     root["routines"] = routineArray;
 
+    if (phoneSync) {
+        QString error;
+        if (!phoneSync->mergeRoutines(routinesBaseline, root, &error)) { showWarningMessage("Routines", error); return; }
+        loadRoutines();
+        return;
+    }
     QSaveFile f(configDir + "/routines.json");
     if (!f.open(QIODevice::WriteOnly)) {
         qWarning() << "Failed to open routines file for writing";
@@ -1223,7 +1250,7 @@ void MainWindow::sendCommand(const QString &device, const QString &sku,
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
 
     QNetworkReply *reply = nam->post(req, QJsonDocument(root).toJson());
-    connect(reply, &QNetworkReply::finished, this, [this, reply, bulb, instance, valueText]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, bulb, instance, valueText, device]() {
         const QString payload = QString("%1=%2").arg(instance, valueText);
         if (reply->error() != QNetworkReply::NoError) {
             addRoutineVerifyRecent("[COMMAND]",
@@ -1246,6 +1273,7 @@ void MainWindow::sendCommand(const QString &device, const QString &sku,
                                        .arg(code)
                                        .arg(root.value("message").toString()));
         } else {
+            if (phoneSync) phoneSync->commandAccepted(device);
             addRoutineVerifyRecent("[COMMAND]",
                                    QString("%1 -> %2 -> sent")
                                        .arg(bulb)
@@ -1337,7 +1365,9 @@ QWidget* MainWindow::createLightWidget(const QJsonObject &dev)
 
     QSlider *bs = new QSlider(Qt::Horizontal);
     bs->setRange(1,100); bs->setValue(bri); bs->setEnabled(isOn);
+    bs->setProperty("stateDevice", mac); bs->setProperty("stateInstance", "brightness");
     QLabel *blbl = new QLabel(QString("Brightness: %1%").arg(bri));
+    bs->setProperty("stateLabel", QVariant::fromValue<QObject*>(blbl));
     connect(bs, &QSlider::valueChanged, [=](int v){
         blbl->setText(QString("Brightness: %1%").arg(v));
         sendCommand(mac, sku, "devices.capabilities.range", "brightness", v);
@@ -1346,6 +1376,7 @@ QWidget* MainWindow::createLightWidget(const QJsonObject &dev)
 
     QPushButton *cb = new QPushButton("Pick Color");
     cb->setEnabled(isOn);
+    cb->setProperty("stateDevice", mac);
     connect(cb, &QPushButton::clicked, [=]() mutable {
         QColor c = QColorDialog::getColor(col, this);
         if (c.isValid()) {
@@ -1361,7 +1392,9 @@ QWidget* MainWindow::createLightWidget(const QJsonObject &dev)
 
     QSlider *ts = new QSlider(Qt::Horizontal);
     ts->setRange(2000,9000); ts->setValue(temp); ts->setEnabled(isOn);
+    ts->setProperty("stateDevice", mac); ts->setProperty("stateInstance", "colorTemperatureK");
     QLabel *tlbl = new QLabel(QString("Temp: %1K").arg(temp));
+    ts->setProperty("stateLabel", QVariant::fromValue<QObject*>(tlbl));
     connect(ts, &QSlider::valueChanged, [=](int v){
         tlbl->setText(QString("Temp: %1K").arg(v));
         sendCommand(mac, sku, "devices.capabilities.color_setting", "colorTemperatureK", v);
@@ -1632,10 +1665,14 @@ void MainWindow::editRoutine()
     if (row < 0 || row >= routines.size()) return;
 
     Routine edited = routines[row];
+    const QJsonObject baselineAtOpen = routinesBaseline;
     if (!openRoutineEditor(edited, "Edit Schedule"))
         return;
 
-    routines[row] = edited;
+    bool found = false;
+    for (Routine &current : routines) if(current.id == edited.id) { current = edited; found = true; break; }
+    if(!found) routines.append(edited);
+    routinesBaseline = baselineAtOpen;
     saveRoutines();
     refreshRoutineList();
     routineList->setCurrentRow(row);
@@ -1827,6 +1864,7 @@ bool MainWindow::openRoutineEditor(Routine &routine, const QString &title)
     }
 
     Routine updated;
+    updated.id = routine.id.isEmpty() ? QUuid::createUuid().toString(QUuid::WithoutBraces) : routine.id;
     updated.time = time->time();
     updated.name = name->text().trimmed().isEmpty() ? "Schedule" : name->text().trimmed();
     updated.enabled = enabled->isChecked();
@@ -1996,6 +2034,7 @@ void MainWindow::appendDiagnosticEntry(const QString &entry)
 
 void MainWindow::checkRoutines()
 {
+    if (phoneSync && !phoneSync->desktopOwnsSchedules()) return;
     struct DeferredSetting {
         QString mac;
         QString sku;
@@ -2024,6 +2063,10 @@ void MainWindow::checkRoutines()
         if (r.phoneCondition == 1 && !phoneWasOnline) continue;
         if (r.phoneCondition == 2 && phoneWasOnline) continue;
         if (r.time.hour()==now.hour() && r.time.minute()==now.minute()) {
+            const QString stamp = today.toString(Qt::ISODate) + " " + now.toString("HH:mm");
+            const QString identity = r.id.isEmpty() ? r.name : r.id;
+            if (routineLastRun.value(identity) == stamp) continue;
+            routineLastRun[identity] = stamp;
             routineExecuted = true;
             if (!triggeredRoutineNames.contains(r.name))
                 triggeredRoutineNames << r.name;
@@ -2608,7 +2651,10 @@ void MainWindow::buildUI()
                                       ? tabWidget->tabBar()->tabData(previousIndex).toString()
                                       : QString();
 
-    tabWidget->clear();
+    while(tabWidget->count()) {
+        QWidget *page=tabWidget->widget(0);tabWidget->removeTab(0);
+        if(page!=infraredPanel && page!=diagnosticsTab)page->deleteLater();
+    }
 
     QVector<QJsonObject> allLights;
     QMap<QString, QVector<QJsonObject>> groups;
@@ -2779,6 +2825,22 @@ void MainWindow::applyGroupTabSettingToDevice(const QString &mac, const QString 
 
 void MainWindow::refreshPowerButtons()
 {
+    for (auto *widget : findChildren<QWidget*>()) {
+        const QString mac=widget->property("stateDevice").toString();
+        if(mac.isEmpty()) continue;
+        widget->setEnabled(isDeviceOn(mac));
+        auto *slider=qobject_cast<QSlider*>(widget);
+        if(!slider || slider->isSliderDown()) continue;
+        const QString instance=slider->property("stateInstance").toString();
+        for(const auto &v: deviceStates.value(mac)) {
+            const auto cap=v.toObject(); if(cap.value("instance").toString()!=instance) continue;
+            const int value=cap.value("state").toObject().value("value").toInt(slider->value());
+            QSignalBlocker blocker(slider); slider->setValue(value);
+            auto *label=qobject_cast<QLabel*>(slider->property("stateLabel").value<QObject*>());
+            if(label)label->setText(instance=="brightness"?QString("Brightness: %1%").arg(value):QString("Temp: %1K").arg(value));
+        }
+    }
+
     const QList<QPushButton*> buttons = findChildren<QPushButton*>();
     for (QPushButton *btn : buttons) {
         const QString role = btn->property("role").toString();
@@ -2801,5 +2863,33 @@ void MainWindow::refreshPowerButtons()
             btn->setChecked(anyOn);
             btn->setText(anyOn ? "Turn Group Off" : "Turn Group On");
         }
+    }
+}
+
+
+void MainWindow::pollCloudStates()
+{
+    if (cloudPollActive || apiKey.isEmpty() || deviceList.isEmpty()) return;
+    cloudPollActive = true;
+    auto remaining = std::make_shared<int>(deviceList.size());
+    for (const auto &v : std::as_const(deviceList)) {
+        const auto dev = v.toObject();
+        const QString mac = dev.value("device").toString();
+        QNetworkRequest req(QUrl("https://openapi.api.govee.com/router/api/v1/device/state"));
+        req.setTransferTimeout(15000);
+        req.setRawHeader("Govee-API-Key", apiKey.toUtf8());
+        req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+        auto *reply = nam->post(req, QJsonDocument(QJsonObject{{"requestId",QUuid::createUuid().toString(QUuid::WithoutBraces)}, {"payload",QJsonObject{{"device",mac},{"sku",dev.value("sku")}}}}).toJson(QJsonDocument::Compact));
+        connect(reply, &QNetworkReply::finished, this, [this,reply,mac,remaining] {
+            if(reply->error()==QNetworkReply::NoError) {
+                const auto doc=QJsonDocument::fromJson(reply->readAll()).object();
+                if(doc.value("code").toInt(200)==200) {
+                    const auto payload=doc.value("payload").toObject();
+                    if(payload.value("capabilities").isArray()) deviceStates[mac]=payload.value("capabilities").toArray();
+                }
+            }
+            reply->deleteLater();
+            if(--*remaining==0) { cloudPollActive=false; refreshPowerButtons(); }
+        });
     }
 }

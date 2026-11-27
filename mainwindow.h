@@ -19,6 +19,7 @@ class QLabel;
 class QAudioSource;
 class QIODevice;
 class InfraredPanel;
+class PhoneSync;
 
 struct RoutineDeviceSetting {
     QString group; // "__all__" or room key from device name prefix
@@ -37,6 +38,7 @@ struct RoutineDeviceSetting {
 };
 
 struct Routine {
+    QString id;
     QTime time;
     QString name;
     bool enabled = true;
@@ -130,7 +132,8 @@ private:
     void stopAudioReactiveCapture();
     void processAudioReactiveTick();
     void loadRoutines();
-    void saveRoutines() const;
+    void saveRoutines();
+    void pollCloudStates();
     void refreshRoutineList();
     void refreshRoutineVerifyDiagnostics();
     void appendDiagnosticEntry(const QString &entry);
@@ -150,6 +153,10 @@ private:
     QNetworkAccessManager *nam = nullptr;
     QTabWidget *tabWidget = nullptr;
     InfraredPanel *infraredPanel = nullptr;
+    PhoneSync *phoneSync = nullptr;
+    QJsonObject routinesBaseline;
+    QMap<QString, QString> routineLastRun;
+    bool cloudPollActive = false;
     QWidget *diagnosticsTab = nullptr;
 
     // NEW refresh button

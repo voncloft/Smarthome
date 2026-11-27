@@ -1,0 +1,4 @@
+build/
+.signing/
+assets/initial-*.json
+local.properties
