@@ -58,7 +58,7 @@ try:
     run([bt/'aapt2', 'link', '-o', work/'base.apk', '-I', android,
          '--manifest', work/'AndroidManifest.xml', '-A', work/'assets'])
     run(['javac', '--release', '8', '-cp', str(android)+':'+str(root/'build/classes'),
-         '-d', work/'classes', root/'tests/SmokeTest.java'])
+         '-d', work/'classes', root/'tests/SmokeTest.java', root/'tests/ReliabilityTest.java'])
     run(['jar', 'cf', work/'classes.jar', '-C', work/'classes', '.'])
     run([bt/'d8', '--lib', android, '--classpath', root/'build/classes.jar',
          '--min-api', '26', '--output', work/'dex', work/'classes.jar'])

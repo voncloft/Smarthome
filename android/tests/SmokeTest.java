@@ -227,12 +227,14 @@ public class SmokeTest extends Instrumentation {
               && contains(a.content, "Choose color"),
           "light controls present");
       checkScrollAndPicker();
+      new ReliabilityTest(this).run();
       e.command(ds.getJSONObject(0), "powerSwitch", 1, "TEST", false);
       until(() -> sent.size() >= 1 && e.network.getActiveCount() == 0, "power control");
       check(cloud.get("Bathroom").optInt("powerSwitch") == 1, "room power applied");
       check(cloud.get("Bedroom").optInt("powerSwitch") == 0, "other room untouched");
       e.command(ds.getJSONObject(0), "brightness", 33, "TEST", false);
       e.command(ds.getJSONObject(0), "colorTemperatureK", 3200, "TEST", false);
+      until(() -> sent.size() >= 3 && e.controls.size() == 0, "white temperature control");
       e.command(ds.getJSONObject(0), "colorRgb", 0x552211, "TEST", false);
       until(() -> sent.size() >= 4 && e.network.getActiveCount() == 0, "light commands");
       check(cloud.get("Bathroom").optInt("brightness") == 33
@@ -345,7 +347,8 @@ public class SmokeTest extends Instrumentation {
       }
       result.putString("stream",
           "PASS: " + assertions
-              + (" assertions; native screens, routine editor, Govee controls, pinned TLS pairing, "
+              + (" assertions; native screens, fault-injected control reliability, routine editor, "
+                 + "Govee controls, pinned TLS pairing, "
                   + "two-way routines, status notification, schedule ownership, bad-certificate "
                   + "rejection and foreground service.\n"));
       finish(Activity.RESULT_OK, result);

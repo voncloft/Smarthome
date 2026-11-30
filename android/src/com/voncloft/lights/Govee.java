@@ -7,6 +7,49 @@ import java.util.*;
 import org.json.*;
 
 final class Govee {
+  static final class ApiException extends IOException {
+    final int code;
+    final long retryAfterMs;
+    ApiException(int code, String message, long retryAfterMs) {
+      super(message);
+      this.code = code;
+      this.retryAfterMs = retryAfterMs;
+    }
+  }
+  static long retryDelay(Exception error, int attempt) {
+    if (attempt >= 3 || !(error instanceof IOException)
+        || error instanceof javax.net.ssl.SSLException)
+      return -1;
+    if (error instanceof ApiException) {
+      ApiException api = (ApiException) error;
+      if (api.code != 408 && api.code != 429 && (api.code < 500 || api.code > 599))
+        return -1;
+      return Math.max(api.retryAfterMs, api.code == 429 ? 2000L * attempt : 1000L * attempt);
+    }
+    return 1000L * attempt;
+  }
+  static long retryAfter(String header) {
+    if (header == null)
+      return 0;
+    try {
+      return Math.max(0, Math.min(86400, Long.parseLong(header.trim()))) * 1000;
+    } catch (NumberFormatException ignored) {
+      try {
+        java.text.SimpleDateFormat format =
+            new java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US);
+        return Math.max(0, format.parse(header).getTime() - System.currentTimeMillis());
+      } catch (Exception invalid) {
+        return 0;
+      }
+    }
+  }
+  static ApiException apiError(int code, String message, long delay) {
+    if (code == 401 || code == 403)
+      message = "Govee rejected the API key. Update it in Settings.";
+    else if (code == 429)
+      message = "Govee rate limit reached. Try again shortly; reduce audio command frequency.";
+    return new ApiException(code, message, delay);
+  }
   interface Transport {
     JSONObject request(String path, JSONObject body, String key) throws Exception;
   }
@@ -21,8 +64,8 @@ final class Govee {
     HttpURLConnection c =
         (HttpURLConnection) new URL("https://openapi.api.govee.com/router/api/v1/" + path)
             .openConnection();
-    c.setConnectTimeout(12000);
-    c.setReadTimeout(15000);
+    c.setConnectTimeout(5000);
+    c.setReadTimeout(8000);
     c.setInstanceFollowRedirects(false);
     c.setRequestProperty("Govee-API-Key", key);
     c.setRequestProperty("Accept", "application/json");
@@ -36,17 +79,14 @@ final class Govee {
         }
       }
       int status = c.getResponseCode();
-      if (status == 401 || status == 403)
-        throw new IOException("Govee rejected the API key. Update it in Settings.");
-      if (status == 429)
-        throw new IOException(
-            "Govee rate limit reached. Wait before retrying; increase audio command gaps.");
+      long delay = retryAfter(c.getHeaderField("Retry-After"));
       if (status < 200 || status >= 300)
-        throw new IOException("Govee HTTP " + status);
+        throw apiError(status, "Govee HTTP " + status, delay);
       JSONObject out = new JSONObject(Store.readText(c.getInputStream()));
       if (out.optInt("code", 200) != 200)
-        throw new IOException("Govee error " + out.optInt("code") + ": "
-            + out.optString("message", "Request failed"));
+        throw apiError(out.optInt("code"),
+            "Govee error " + out.optInt("code") + ": " + out.optString("message", "Request failed"),
+            delay);
       return out;
     } finally {
       c.disconnect();

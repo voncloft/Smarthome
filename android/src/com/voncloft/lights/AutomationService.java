@@ -282,7 +282,7 @@ public class AutomationService extends Service {
                   < Store.clamp(cfg.optInt("audioReactivePerDeviceMinMs", 7000), 100, 60000)
               || now - lastGlobal
                   < Store.clamp(cfg.optInt("audioReactiveGlobalMinMs", 500), 10, 10000)
-              || e.network.getQueue().size() > 8)
+              || e.controls.size() > 8)
             continue;
           e.command(d, "brightness", target, "AUDIO", false);
           previous.put(id, target);

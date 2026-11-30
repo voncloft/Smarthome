@@ -21,7 +21,7 @@ Native Android companion to the Qt Lights desktop app. Minimum Android 8.0 (API 
 
 Pairing uses HTTPS with an explicitly pinned certificate and a private random token. The desktop listens on TCP 43829 while Lights is open. Existing WireGuard routes to `192.168.1.x` and `192.168.42.x` support the desktop and the saved Mini at `192.168.42.7`. No internet port forwarding is needed. Broadcast hub discovery only works on the local broadcast network; direct-IP operations work through a routed VPN.
 
-Bulb onboarding is still done in Govee Home, as with the original desktop app. After a bulb joins that account, both Lights apps see it automatically or with Refresh. Govee can take time to report a physical state; the phone distinguishes an accepted command from an observed bulb state.
+Bulb onboarding is still done in Govee Home, as with the original desktop app. After a bulb joins that account, both Lights apps see it automatically or with Refresh. Govee can take time to report a physical state; the phone distinguishes queued/sending/retrying controls, accepted commands, and observed bulb state. Failed controls remain visible on the bulb and room. Slow status requests do not block controls, and requests for separate bulbs can run concurrently. Temporary connection errors, rate limits, and server errors get up to three attempts; newer choices supersede older queued values or retries. Off also cancels pending color/brightness changes. Infrared sends are not automatically retried.
 
 Only one app executes shared schedules. Desktop is the default; **Presence & audio → Run shared schedules on** transfers ownership. If selecting the phone, start its background automation. The desktop Phone sync dialog can reclaim schedule ownership. A lost connection does not silently transfer ownership.
 
@@ -41,7 +41,7 @@ Requires a JDK with Java 8 cross-compilation support, Python 3, Android SDK plat
 python3 build.py --sdk /path/to/android-sdk
 ```
 
-The signed APK is written to `build/Lights-1.0.1.apk`. A personal signing key is generated once under `.signing/`, mode 0700, with private files mode 0600. Keep that directory privately backed up: future updates must use the same key. It is excluded from Git and source archives. Do not commit it.
+The signed APK is written to `build/Lights-1.0.2.apk`. A personal signing key is generated once under `.signing/`, mode 0700, with private files mode 0600. Keep that directory privately backed up: future updates must use the same key. It is excluded from Git and source archives. Do not commit it.
 
 `assets/initial-*.json` are optional personal presets, also excluded from Git. The delivered APK includes the owner's existing non-secret settings/routines/IR buttons. A clean checkout works without those files and obtains settings during pairing. API keys and pairing credentials are never embedded in the APK.
 
@@ -58,3 +58,11 @@ Initial native Android app preserving the desktop control categories, with two-w
 - Preserve scroll position when applying controls, refreshing devices, and returning to a screen.
 - Replace hexadecimal entry with a visual color picker, live preview, hue/saturation/brightness controls, and preset swatches. Use the same picker for light controls and routine actions.
 - Keep the same signing key so this APK updates the existing app and retains pairing, routines, and settings.
+
+### 1.0.2 — 2026-11-29
+
+- Separate bulb controls from device/status polling so a slow refresh cannot hold up Off or color changes. Send independently to multiple bulbs while preserving per-bulb order and pacing account/device requests.
+- Coalesce superseded commands, cancel older retries and profile actions when appropriate, and preserve independent brightness/color actions in overlapping routines. Restore the selected white/RGB profile mode on power-on.
+- Retry temporary transport/server failures and rate limits up to three attempts with backoff and Retry-After support. Keep authentication and permanent failures visible instead of silently dropping a tap.
+- Show queued, sending, retrying, accepted/unconfirmed and failed state on bulb controls, with room pending/failure counts. Keep old status responses from confirming newer commands, and recover when the polling queue is full.
+- Retain infrared, two-way desktop sync, routines, presence/audio, the visual color picker, scroll retention, package ID and signing key. Desktop 0.2.0 remains compatible.

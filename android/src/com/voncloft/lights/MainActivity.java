@@ -399,8 +399,13 @@ public class MainActivity extends Activity implements Engine.Listener {
     TextView state = text(c, "Reading status…", 14, ACCENT);
     Runnable update = () -> {
       if (device == null) {
-        int on = 0, known = 0;
+        int on = 0, known = 0, pending = 0, failed = 0;
         for (JSONObject d : e.targets(target)) {
+          String id = d.optString("device");
+          if (!e.controls.status(id).isEmpty() || e.desired.containsKey(id))
+            pending++;
+          if (e.commandErrors.containsKey(id))
+            failed++;
           if (e.state(d).has("powerSwitch")) {
             known++;
             if (e.isOn(d))
@@ -408,15 +413,18 @@ public class MainActivity extends Activity implements Engine.Listener {
           }
         }
         state.setText(on + " on · " + (known - on) + " off"
-            + (known < e.targets(target).size() ? " · some states unknown" : ""));
+            + (known < e.targets(target).size() ? " · some states unknown" : "")
+            + (pending > 0 ? "\n" + pending + " bulb(s) pending" : "")
+            + (failed > 0 ? "\n" + failed + " bulb(s) need attention — see status below" : ""));
       } else {
         JSONObject s = e.state(device);
         String id = device.optString("device");
         Long time = e.stateTimes.get(id);
+        String progress = e.controlStatus(id);
         state.setText((s.has("powerSwitch") ? (e.isOn(device) ? "On" : "Off") : "Unknown")
             + (s.has("brightness") ? " · " + s.optInt("brightness") + "%" : "")
             + (s.has("colorTemperatureK") ? " · " + s.optInt("colorTemperatureK") + " K" : "")
-            + (e.desired.containsKey(id) ? " · awaiting confirmation" : "")
+            + (!progress.isEmpty() ? "\n" + progress : "")
             + (time == null ? ""
                             : "\nGovee state at "
                         + new java.text.SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -1125,7 +1133,7 @@ public class MainActivity extends Activity implements Engine.Listener {
                                  .putExtra(Intent.EXTRA_TITLE, "Lights-backup.json"),
           84);
     });
-    text(content, "Lights for Android 1.0.1 · Native Govee + BroadLink controls", 12, MUTED);
+    text(content, "Lights for Android 1.0.2 · Native Govee + BroadLink controls", 12, MUTED);
   }
   void keyDialog() {
     LinearLayout l = column();
@@ -1150,8 +1158,8 @@ public class MainActivity extends Activity implements Engine.Listener {
   void logs() {
     LinearLayout c = card("Diagnostics");
     text(c,
-        e.desired.size() + " bulb verification checks pending · " + e.logs().size()
-            + " / 500 recent events",
+        e.controls.size() + " controls pending · " + e.desired.size()
+            + " bulbs awaiting confirmation · " + e.logs().size() + " / 500 recent events",
         13, MUTED);
     button(c, "Clear log", () -> {
       synchronized (e.log) {
